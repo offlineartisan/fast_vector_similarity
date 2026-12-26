@@ -208,7 +208,7 @@ impl<'a> PreparedCosine<'a> {
         let d = self.coordinates.len();
         let n = out.len();
         assert_eq!(norms.len(), n);
-        assert_eq!(flat.len(), n * d);
+        assert_eq!(n.checked_mul(d), Some(flat.len()));
         #[cfg(target_arch = "x86_64")]
         if d > 0 && std::is_x86_feature_detected!("avx2") {
             // SAFETY: AVX2 support verified above; slice lengths checked by assertions.

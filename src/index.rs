@@ -233,6 +233,13 @@ impl SimilarityIndex {
         }
     }
 
+    fn prepared_scores(&self, scorer: &QueryScorer<'_>) -> Option<Vec<f64>> {
+        scorer.prepared_cosine()?;
+        let mut out = vec![0.0; self.len()];
+        self.score_prepared_cosine_rows(scorer, &mut out, true)
+            .then_some(out)
+    }
+
     fn score_prepared_cosine_rows(
         &self,
         scorer: &QueryScorer<'_>,
@@ -284,9 +291,8 @@ impl SimilarityIndex {
         if !scorer.valid_query {
             return vec![f64::NAN; self.len()];
         }
-        let mut out = vec![0.0; self.len()];
-        if self.score_prepared_cosine_rows(&scorer, &mut out, true) {
-            return out;
+        if let Some(scores) = self.prepared_scores(&scorer) {
+            return scores;
         }
         (0..self.len())
             .into_par_iter()
@@ -418,9 +424,8 @@ impl SimilarityIndex {
             } else {
                 let scorer = make_scorer(0);
                 if scorer.valid_query {
-                    let mut out = vec![0.0; self.len()];
-                    if self.score_prepared_cosine_rows(&scorer, &mut out, true) {
-                        out
+                    if let Some(scores) = self.prepared_scores(&scorer) {
+                        scores
                     } else {
                         (0..self.len())
                             .into_par_iter()
