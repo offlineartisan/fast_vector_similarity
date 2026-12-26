@@ -1,0 +1,1 @@
+Batch contiguous Cosine and Pearson index scoring across 4 rows with AVX2 Neumaier summation
