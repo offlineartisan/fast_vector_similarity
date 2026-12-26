@@ -416,6 +416,14 @@ impl<'a> QueryScorer<'a> {
         }
     }
 
+    /// Borrow the prepared cosine/Pearson query for contiguous batch scoring.
+    pub(crate) fn prepared_cosine(&self) -> Option<&PreparedCosine<'a>> {
+        match &self.preparation {
+            QueryPreparation::Cosine(query) | QueryPreparation::Pearson(query) => Some(query),
+            _ => None,
+        }
+    }
+
     /// Score saved marginal ranks without ranking either operand again.
     pub(crate) fn score_hoeffding(&self, ranks: ArrayView1<'_, f64>, valid: bool) -> f64 {
         match &self.preparation {

@@ -233,6 +233,45 @@ impl SimilarityIndex {
         }
     }
 
+    fn score_prepared_cosine_rows(
+        &self,
+        scorer: &QueryScorer<'_>,
+        out: &mut [f64],
+        parallel: bool,
+    ) -> bool {
+        let Some(prepared) = scorer.prepared_cosine() else {
+            return false;
+        };
+        let Corpus::Coordinates {
+            candidates,
+            prepared_norms: Some(norms),
+        } = self.corpus.as_ref()
+        else {
+            return false;
+        };
+        let Some(flat) = candidates.as_slice() else {
+            return false;
+        };
+        let d = candidates.ncols();
+        if parallel && out.len() >= 256 {
+            const CHUNK_ROWS: usize = 64;
+            out.par_chunks_mut(CHUNK_ROWS)
+                .enumerate()
+                .for_each(|(chunk, dst)| {
+                    let start = chunk * CHUNK_ROWS;
+                    let len = dst.len();
+                    prepared.score_prepared_rows(
+                        &flat[start * d..(start + len) * d],
+                        &norms[start..start + len],
+                        dst,
+                    );
+                });
+        } else {
+            prepared.score_prepared_rows(flat, norms, out);
+        }
+        true
+    }
+
     /// Score every corpus row in parallel, preserving original row order.
     /// Undefined scores are NaN. Dimensions must agree even for an empty corpus.
     /// A seed replays the corresponding one-shot batch scores exactly.
@@ -244,6 +283,10 @@ impl SimilarityIndex {
         let scorer = QueryScorer::new(query, self.measure, seed);
         if !scorer.valid_query {
             return vec![f64::NAN; self.len()];
+        }
+        let mut out = vec![0.0; self.len()];
+        if self.score_prepared_cosine_rows(&scorer, &mut out, true) {
+            return out;
         }
         (0..self.len())
             .into_par_iter()
@@ -375,9 +418,15 @@ impl SimilarityIndex {
             } else {
                 let scorer = make_scorer(0);
                 if scorer.valid_query {
-                    (0..self.len()).into_par_iter()
-                        .map(|row| self.score_with_row_id(&scorer, row, candidate_offset + row))
-                        .collect()
+                    let mut out = vec![0.0; self.len()];
+                    if self.score_prepared_cosine_rows(&scorer, &mut out, true) {
+                        out
+                    } else {
+                        (0..self.len())
+                            .into_par_iter()
+                            .map(|row| self.score_with_row_id(&scorer, row, candidate_offset + row))
+                            .collect()
+                    }
                 } else {
                     vec![f64::NAN; self.len()]
                 }
@@ -421,8 +470,10 @@ impl SimilarityIndex {
                         scores.fill(f64::NAN);
                         continue;
                     }
-                    for (index, score) in scores.iter_mut().enumerate() {
-                        *score = self.score_with_row_id(&scorer, index, candidate_offset + index);
+                    if !self.score_prepared_cosine_rows(&scorer, scores, false) {
+                        for (index, score) in scores.iter_mut().enumerate() {
+                            *score = self.score_with_row_id(&scorer, index, candidate_offset + index);
+                        }
                     }
                 }
             });

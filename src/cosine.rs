@@ -200,6 +200,144 @@ impl<'a> PreparedCosine<'a> {
         }
         (products.total() / self.norm / norm).clamp(-1.0, 1.0)
     }
+
+    /// Score a contiguous row-major slice of prepared candidate rows against this
+    /// prepared query, preserving the exact per-row Neumaier accumulation and
+    /// division order of [`Self::score_prepared`].
+    pub(crate) fn score_prepared_rows(&self, flat: &[f64], norms: &[f64], out: &mut [f64]) {
+        let d = self.coordinates.len();
+        let n = out.len();
+        assert_eq!(norms.len(), n);
+        assert_eq!(flat.len(), n * d);
+        #[cfg(target_arch = "x86_64")]
+        if d > 0 && std::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 support verified above; slice lengths checked by assertions.
+            unsafe {
+                score_prepared_rows_avx2(&self.coordinates, self.norm, flat, norms, out);
+            }
+            return;
+        }
+        score_prepared_rows_scalar(&self.coordinates, self.norm, flat, norms, out);
+    }
+}
+
+fn score_prepared_rows_scalar(q: &[f64], q_norm: f64, flat: &[f64], norms: &[f64], out: &mut [f64]) {
+    let d = q.len();
+    for (r, slot) in out.iter_mut().enumerate() {
+        let norm = norms[r];
+        if !norm.is_finite() || norm <= 0.0 {
+            *slot = f64::NAN;
+            continue;
+        }
+        let row = &flat[r * d..(r + 1) * d];
+        let mut products = CompensatedSum::default();
+        for (&query, &candidate) in q.iter().zip(row.iter()) {
+            products.add(query * candidate);
+        }
+        *slot = (products.total() / q_norm / norm).clamp(-1.0, 1.0);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn neumaier_step_avx2(
+    sum: &mut std::arch::x86_64::__m256d,
+    corr: &mut std::arch::x86_64::__m256d,
+    val: std::arch::x86_64::__m256d,
+    sign_mask: std::arch::x86_64::__m256d,
+) {
+    use std::arch::x86_64::*;
+    let next = _mm256_add_pd(*sum, val);
+    let abs_sum = _mm256_andnot_pd(sign_mask, *sum);
+    let abs_val = _mm256_andnot_pd(sign_mask, val);
+    // Ordered >= matches Rust's `sum.abs() >= val.abs()` including NaN fallback to `else`.
+    let mask = _mm256_cmp_pd::<_CMP_GE_OQ>(abs_sum, abs_val);
+    let hi = _mm256_blendv_pd(val, *sum, mask);
+    let lo = _mm256_blendv_pd(*sum, val, mask);
+    let err = _mm256_add_pd(_mm256_sub_pd(hi, next), lo);
+    *corr = _mm256_add_pd(*corr, err);
+    *sum = next;
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn score_prepared_rows_avx2(
+    q: &[f64],
+    q_norm: f64,
+    flat: &[f64],
+    norms: &[f64],
+    out: &mut [f64],
+) {
+    use std::arch::x86_64::*;
+    let d = q.len();
+    let n = out.len();
+    let sign_mask = _mm256_set1_pd(-0.0);
+    let qp = q.as_ptr();
+    let mut r = 0usize;
+    while r + 4 <= n {
+        let n0 = *norms.get_unchecked(r);
+        let n1 = *norms.get_unchecked(r + 1);
+        let n2 = *norms.get_unchecked(r + 2);
+        let n3 = *norms.get_unchecked(r + 3);
+        if n0.is_finite() && n0 > 0.0
+            && n1.is_finite() && n1 > 0.0
+            && n2.is_finite() && n2 > 0.0
+            && n3.is_finite() && n3 > 0.0
+        {
+            let p0 = flat.as_ptr().add(r * d);
+            let p1 = flat.as_ptr().add((r + 1) * d);
+            let p2 = flat.as_ptr().add((r + 2) * d);
+            let p3 = flat.as_ptr().add((r + 3) * d);
+            let mut sum = _mm256_setzero_pd();
+            let mut corr = _mm256_setzero_pd();
+            let mut j = 0usize;
+            while j + 4 <= d {
+                let qv = _mm256_loadu_pd(qp.add(j));
+                let a0 = _mm256_mul_pd(qv, _mm256_loadu_pd(p0.add(j)));
+                let a1 = _mm256_mul_pd(qv, _mm256_loadu_pd(p1.add(j)));
+                let a2 = _mm256_mul_pd(qv, _mm256_loadu_pd(p2.add(j)));
+                let a3 = _mm256_mul_pd(qv, _mm256_loadu_pd(p3.add(j)));
+                // 4x4 transpose so col_k holds [row0[j+k], row1[j+k], row2[j+k], row3[j+k]].
+                let t0 = _mm256_unpacklo_pd(a0, a1);
+                let t1 = _mm256_unpackhi_pd(a0, a1);
+                let t2 = _mm256_unpacklo_pd(a2, a3);
+                let t3 = _mm256_unpackhi_pd(a2, a3);
+                let c0 = _mm256_permute2f128_pd::<0x20>(t0, t2);
+                let c1 = _mm256_permute2f128_pd::<0x20>(t1, t3);
+                let c2 = _mm256_permute2f128_pd::<0x31>(t0, t2);
+                let c3 = _mm256_permute2f128_pd::<0x31>(t1, t3);
+                neumaier_step_avx2(&mut sum, &mut corr, c0, sign_mask);
+                neumaier_step_avx2(&mut sum, &mut corr, c1, sign_mask);
+                neumaier_step_avx2(&mut sum, &mut corr, c2, sign_mask);
+                neumaier_step_avx2(&mut sum, &mut corr, c3, sign_mask);
+                j += 4;
+            }
+            while j < d {
+                let qj = _mm256_set1_pd(*qp.add(j));
+                let rv = _mm256_set_pd(*p3.add(j), *p2.add(j), *p1.add(j), *p0.add(j));
+                neumaier_step_avx2(&mut sum, &mut corr, _mm256_mul_pd(qj, rv), sign_mask);
+                j += 1;
+            }
+            let mut totals = [0.0f64; 4];
+            _mm256_storeu_pd(totals.as_mut_ptr(), _mm256_add_pd(sum, corr));
+            *out.get_unchecked_mut(r) = (totals[0] / q_norm / n0).clamp(-1.0, 1.0);
+            *out.get_unchecked_mut(r + 1) = (totals[1] / q_norm / n1).clamp(-1.0, 1.0);
+            *out.get_unchecked_mut(r + 2) = (totals[2] / q_norm / n2).clamp(-1.0, 1.0);
+            *out.get_unchecked_mut(r + 3) = (totals[3] / q_norm / n3).clamp(-1.0, 1.0);
+        } else {
+            score_prepared_rows_scalar(
+                q,
+                q_norm,
+                &flat[r * d..(r + 4) * d],
+                &norms[r..r + 4],
+                &mut out[r..r + 4],
+            );
+        }
+        r += 4;
+    }
+    if r < n {
+        score_prepared_rows_scalar(q, q_norm, &flat[r * d..n * d], &norms[r..n], &mut out[r..n]);
+    }
 }
 
 /// Scale a logical row in place and return its compensated norm. Invalid,
@@ -226,4 +364,57 @@ fn finite_scale(values: impl Iterator<Item = f64>) -> Option<f64> {
         scale = scale.max(value.abs());
     }
     (scale > 0.0).then_some(scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::Array2;
+
+    #[test]
+    fn score_prepared_rows_matches_scalar_bit_for_bit() {
+        for dim in [0, 1, 3, 4, 5, 7, 16, 37] {
+            for rows in [0, 1, 3, 4, 5, 11] {
+                let mut candidates = Array2::from_shape_fn((rows, dim), |(r, c)| {
+                    if r == 2 && dim >= 3 && c < 3 {
+                        [1.0, 1.0, 1.0][c]
+                    } else if r == 4 {
+                        0.0
+                    } else if r == 6 && c == 0 {
+                        f64::NAN
+                    } else {
+                        ((c * (r + 3) + r * r + 5) % 29) as f64 - 14.0
+                    }
+                });
+                let norms: Vec<f64> = candidates
+                    .rows_mut()
+                    .into_iter()
+                    .map(prepare_in_place)
+                    .collect();
+                let query_vals: Vec<f64> = (0..dim)
+                    .map(|c| {
+                        if dim >= 3 && c < 3 {
+                            [1e16, 1.0, -1e16][c]
+                        } else {
+                            ((c * 11 + 3) % 17) as f64 - 8.0
+                        }
+                    })
+                    .collect();
+                let Some(prepared) = PreparedCosine::new(query_vals) else {
+                    continue;
+                };
+                let flat = candidates.as_slice().unwrap();
+                let mut actual = vec![0.0; rows];
+                prepared.score_prepared_rows(flat, &norms, &mut actual);
+                for r in 0..rows {
+                    let expected = prepared.score_prepared(candidates.row(r).iter().copied(), norms[r]);
+                    if expected.is_nan() {
+                        assert!(actual[r].is_nan(), "dim={dim} rows={rows} r={r}");
+                    } else {
+                        assert_eq!(actual[r].to_bits(), expected.to_bits(), "dim={dim} rows={rows} r={r}");
+                    }
+                }
+            }
+        }
+    }
 }
