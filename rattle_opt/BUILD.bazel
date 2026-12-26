@@ -1,0 +1,30 @@
+load("@rattle//bazel:rules.bzl", "rattle_exports", "rattle_join", "rattle_library")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+rattle_library(
+    name = "fvs_bridge",
+    deps = [
+        "//base:fvs_base",
+        "//opt:fvs_opt",
+        "@rattle//library/std",
+        "@rattle_dsp_proofs//dsp_core",
+    ],
+)
+
+rattle_exports(name = "exports", crate = ":fvs_bridge")
+
+cc_binary(
+    name = "image",
+    linkshared = True,
+    linkopts = ["-fuse-ld=bfd"],
+    tags = ["manual"],
+    deps = [":exports"],
+)
+
+rattle_join(
+    name = "libfvs_rattle.so",
+    crate = ":fvs_bridge",
+    image = ":image",
+    o3 = True,
+    whole_program = True,
+)

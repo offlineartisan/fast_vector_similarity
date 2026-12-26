@@ -1,0 +1,49 @@
+-- Specifications for fast_vector_similarity Neumaier compensated dot product (`fvs_base`).
+-- Matches `src/cosine.rs` `CompensatedSum::add` and `PreparedCosine::score_prepared` at 0 ULP.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.dsp_core.specs.Lanes use lane_f64, zero64
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float, binary64, canonicalize, with_sign
+from std.Bool use cond, false
+from std.List use List
+
+-- One Neumaier compensated-summation step:
+--   next = sum + val
+--   hi = if |val| <= |sum| then sum else val
+--   lo = if |val| <= |sum| then val else sum
+--   corr' = corr + ((hi - next) + lo)
+abbrev pub neumaier_next64 : Float → Float → Float
+neumaier_next64 sum val = add binary64 sum val
+
+abbrev pub neumaier_err64 : Float → Float → Float
+neumaier_err64 sum val =
+    let next = add binary64 sum val in
+    let flag = le (with_sign false val) (with_sign false sum) in
+    let hi = cond flag sum val in
+    let lo = cond flag val sum in
+    add binary64 (sub binary64 hi next) lo
+
+abbrev pub neumaier_corr64 : Float → Float → Float → Float
+neumaier_corr64 sum corr val =
+    add binary64 corr (neumaier_err64 sum val)
+
+abbrev pub neumaier_sum_rec : List Float → List Float → ℕ → ℕ → Float
+neumaier_sum_rec _ _ _ zero = canonicalize zero64
+neumaier_sum_rec q flat row_off (suc j) =
+    neumaier_next64
+      (neumaier_sum_rec q flat row_off j)
+      (mul binary64 (lane_f64 q j) (lane_f64 flat (row_off + j)))
+
+abbrev pub neumaier_corr_rec : List Float → List Float → ℕ → ℕ → Float
+neumaier_corr_rec _ _ _ zero = canonicalize zero64
+neumaier_corr_rec q flat row_off (suc j) =
+    neumaier_corr64
+      (neumaier_sum_rec q flat row_off j)
+      (neumaier_corr_rec q flat row_off j)
+      (mul binary64 (lane_f64 q j) (lane_f64 flat (row_off + j)))
+
+abbrev pub neumaier_dot64 : List Float → List Float → ℕ → ℕ → Float
+neumaier_dot64 q flat row_off d =
+    add binary64 (neumaier_sum_rec q flat row_off d) (neumaier_corr_rec q flat row_off d)

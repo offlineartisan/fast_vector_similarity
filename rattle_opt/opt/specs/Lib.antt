@@ -1,0 +1,5 @@
+-- Specifications for fast_vector_similarity AVX2 4-row `f64x4` Neumaier kernel (`fvs_opt`).
+-- Proves 0-ULP lane-by-lane IEEE-754 binary64 equivalence to `fvs_base`.
+
+from Rattle.fvs_base.specs use
+    neumaier_corr64, neumaier_corr_rec, neumaier_dot64, neumaier_next64, neumaier_sum_rec

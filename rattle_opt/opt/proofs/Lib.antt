@@ -1,0 +1,233 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.core.specs.Numbers.Simd use bools
+from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64
+from Rattle.dsp_core.specs.Lemmas.Canon use
+    add-canon-l, add-canon-r, canon, mul-canon-l, mul-canon-r, sub-canon-l, sub-canon-r
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use get_or_replicate
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
+    elem_lane_f64_rec, simd_abs64, simd_add64_cc, simd_add64_cr, simd_add64_rc, simd_le64,
+    simd_mul64, simd_op64, simd_select64, simd_sub64_rc
+from Rattle.fvs_base.specs use neumaier_corr64, neumaier_err64, neumaier_next64
+from Rattle.fvs_opt.crate.needs use
+    neumaier_dot4_avx2-loop-j-preserved-goal,
+    neumaier_dot4_avx2-returns-goal,
+    neumaier_step_f64x4-returns-goal,
+    score_rows_opt-loop-b-preserved-goal,
+    score_rows_opt-loop-t-preserved-goal
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float, binary64, canonical_nan, canonicalize, with_sign
+from native.List use get_or, length, set
+from std.Bool use cond, false
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, auto, lanes, canon)
+
+len_set : {A : Type 0} (xs : List A) (i : ℕ) (v : A) → length (set xs i v) ≡ length xs
+len_set [] _ _ = refl
+len_set (_ ∷ _) zero _ = refl
+len_set (_ ∷ xs) (suc i) v = ap suc (len_set xs i v)
+
+get_or_set_eq :
+    {A : Type 0} (xs : List A) (i : ℕ) (v d : A) → i < length xs → get_or (set xs i v) i d ≡ v
+get_or_set_eq [] _ _ _ h = absurd omega
+get_or_set_eq (_ ∷ _) zero _ _ _ = refl
+get_or_set_eq (_ ∷ xs) (suc i) v d h = get_or_set_eq xs i v d omega
+
+get_or_set_lt :
+    {A : Type 0} (xs : List A) (i r : ℕ) (v d : A) → r < i → get_or (set xs i v) r d ≡ get_or xs r d
+get_or_set_lt [] _ _ _ _ _ = refl
+get_or_set_lt (_ ∷ _) zero _ _ _ h = absurd omega
+get_or_set_lt (_ ∷ _) (suc _) zero _ _ _ = refl
+get_or_set_lt (_ ∷ xs) (suc i) (suc r) v d h = get_or_set_lt xs i r v d omega
+
+split_lt_suc :
+    {P : Type 0} (r i : ℕ) → r < suc i → (r < i → P) → (r ≡ i → P) → P
+split_lt_suc zero zero _ _ feq = feq refl
+split_lt_suc zero (suc _) _ flt _ = flt omega
+split_lt_suc (suc _) zero h _ _ = absurd omega
+split_lt_suc (suc r) (suc i) h flt feq =
+    split_lt_suc r i omega (λ p. flt omega) (λ eq. feq (ap suc eq))
+
+pub neumaier_step_f64x4-returns {𝓁} : neumaier_step_f64x4-returns-goal {𝓁}
+unfolding std.List.zip_with
+neumaier_step_f64x4-returns known =
+    ( λ l hl.
+        simd_op64 (add binary64) known.args.sum known.args.val known.add-next.result l
+          known.add-next.ensures.value omega omega
+    , λ l hl.
+        let hnext = simd_op64 (add binary64) known.args.sum known.args.val known.add-next.result l
+              known.add-next.ensures.value omega omega in
+        let hav = simd_abs64 known.args.val known.abs-av.result l known.abs-av.ensures.value omega in
+        let has = simd_abs64 known.args.sum known.abs-as_.result l known.abs-as_.ensures.value omega in
+        let hmask = simd_le64 known.abs-av.result known.abs-as_.result known.simd_le-mask.result l
+              known.simd_le-mask.ensures.value omega omega in
+        let hmlen : l < length (bools known.simd_le-mask.result) =
+            grind only (hl, known.simd_le-mask.ensures.value, known.abs-av.range-length, known.abs-as_.range-length, lanes) in
+        let hhi = simd_select64 known.simd_le-mask.result known.args.sum known.args.val known.select-hi.result l
+              known.select-hi.ensures.value hmlen omega omega in
+        let hlo = simd_select64 known.simd_le-mask.result known.args.val known.args.sum known.select-lo.result l
+              known.select-lo.ensures.value hmlen omega omega in
+        let hdiff = simd_sub64_rc known.select-hi.result known.add-next.result known.sub-diff.result l
+              known.sub-diff.ensures.value omega omega in
+        let herr = simd_add64_cr known.sub-diff.result known.select-lo.result known.add-err.result l
+              known.add-err.ensures.value omega omega in
+        let hnc = simd_add64_rc known.args.corr known.add-err.result known.add-nc.result l
+              known.add-nc.ensures.value omega omega in
+        let hm_eq : get_or (bools known.simd_le-mask.result) l false
+                    ≡ le (with_sign false (lane_f64 known.args.val l)) (with_sign false (lane_f64 known.args.sum l)) =
+            hmask ∙ ap (λ a. le a (lane_f64 known.abs-as_.result l)) hav ∙ ap (le (with_sign false (lane_f64 known.args.val l))) has in
+        let hhi_eq : lane_f64 known.select-hi.result l
+                     ≡ cond (le (with_sign false (lane_f64 known.args.val l)) (with_sign false (lane_f64 known.args.sum l)))
+                            (lane_f64 known.args.sum l) (lane_f64 known.args.val l) =
+            hhi ∙ ap (λ b. cond b (lane_f64 known.args.sum l) (lane_f64 known.args.val l)) hm_eq in
+        let hlo_eq : lane_f64 known.select-lo.result l
+                     ≡ cond (le (with_sign false (lane_f64 known.args.val l)) (with_sign false (lane_f64 known.args.sum l)))
+                            (lane_f64 known.args.val l) (lane_f64 known.args.sum l) =
+            hlo ∙ ap (λ b. cond b (lane_f64 known.args.val l) (lane_f64 known.args.sum l)) hm_eq in
+        let hdiff_eq : clane_f64 known.sub-diff.result l
+                       ≡ sub binary64
+                           (cond (le (with_sign false (lane_f64 known.args.val l)) (with_sign false (lane_f64 known.args.sum l)))
+                                 (lane_f64 known.args.sum l) (lane_f64 known.args.val l))
+                           (add binary64 (lane_f64 known.args.sum l) (lane_f64 known.args.val l)) =
+            hdiff
+            ∙ ap (λ a. sub binary64 a (clane_f64 known.add-next.result l)) hhi_eq
+            ∙ ap (sub binary64 _) hnext in
+        let herr_eq : clane_f64 known.add-err.result l
+                      ≡ neumaier_err64 (lane_f64 known.args.sum l) (lane_f64 known.args.val l) =
+            herr
+            ∙ ap (λ a. add binary64 a (lane_f64 known.select-lo.result l)) hdiff_eq
+            ∙ ap (add binary64 _) hlo_eq in
+        hnc ∙ ap (add binary64 (lane_f64 known.args.corr l)) herr_eq
+    )
+
+neumaier_next_canon :
+    (s s' v v' : Float)
+    → canonicalize s ≡ s' → canonicalize v ≡ v'
+    → neumaier_next64 s v ≡ neumaier_next64 s' v'
+neumaier_next_canon s s' v v' hs hv =
+    sym (add-canon-l binary64 s v) ∙ ap (λ a. add binary64 a v) hs
+    ∙ sym (add-canon-r binary64 s' v) ∙ ap (add binary64 s') hv
+
+neumaier_corr_canon :
+    (s s' c c' v v' : Float)
+    → canonicalize s ≡ s' → canonicalize c ≡ c' → canonicalize v ≡ v'
+    → neumaier_corr64 s c v ≡ neumaier_corr64 s' c' v'
+neumaier_corr_canon s s' c c' v v' hs hc hv =
+    grind only (hs, hc, hv, canon)
+
+pub neumaier_dot4_avx2-loop-j-preserved {𝓁} : neumaier_dot4_avx2-loop-j-preserved-goal {𝓁}
+neumaier_dot4_avx2-loop-j-preserved known =
+    let step : known.j.result ≡ suc known.loop-j.j = omega in
+    let hqj = elem_lane_f64_rec known.args.q.now known.loop-j.j known.element-q.value known.element-q.is in
+    let hq0 : lane_f64 known.splat-qv.result 0 ≡ lane_f64 known.args.q.now known.loop-j.j =
+        ap (λ xs. get_or xs 0 canonical_nan) known.splat-qv.ensures.value
+        ∙ get_or_replicate 4 known.element-q.value canonical_nan 0 omega ∙ hqj in
+    let hq1 : lane_f64 known.splat-qv.result 1 ≡ lane_f64 known.args.q.now known.loop-j.j =
+        ap (λ xs. get_or xs 1 canonical_nan) known.splat-qv.ensures.value
+        ∙ get_or_replicate 4 known.element-q.value canonical_nan 1 omega ∙ hqj in
+    let hq2 : lane_f64 known.splat-qv.result 2 ≡ lane_f64 known.args.q.now known.loop-j.j =
+        ap (λ xs. get_or xs 2 canonical_nan) known.splat-qv.ensures.value
+        ∙ get_or_replicate 4 known.element-q.value canonical_nan 2 omega ∙ hqj in
+    let hq3 : lane_f64 known.splat-qv.result 3 ≡ lane_f64 known.args.q.now known.loop-j.j =
+        ap (λ xs. get_or xs 3 canonical_nan) known.splat-qv.ensures.value
+        ∙ get_or_replicate 4 known.element-q.value canonical_nan 3 omega ∙ hqj in
+    let hr0 : lane_f64 known.from_array-rv.result 0 ≡ lane_f64 known.args.flat.now (known.args.off0 + known.loop-j.j) =
+        ap (λ xs. get_or xs 0 canonical_nan) known.from_array-rv.ensures.value
+        ∙ elem_lane_f64_rec known.args.flat.now (known.args.off0 + known.loop-j.j) known.element-flat.value known.element-flat.is in
+    let hr1 : lane_f64 known.from_array-rv.result 1 ≡ lane_f64 known.args.flat.now (known.args.off1 + known.loop-j.j) =
+        ap (λ xs. get_or xs 1 canonical_nan) known.from_array-rv.ensures.value
+        ∙ elem_lane_f64_rec known.args.flat.now (known.args.off1 + known.loop-j.j) known.element-flat-2.value known.element-flat-2.is in
+    let hr2 : lane_f64 known.from_array-rv.result 2 ≡ lane_f64 known.args.flat.now (known.args.off2 + known.loop-j.j) =
+        ap (λ xs. get_or xs 2 canonical_nan) known.from_array-rv.ensures.value
+        ∙ elem_lane_f64_rec known.args.flat.now (known.args.off2 + known.loop-j.j) known.element-flat-3.value known.element-flat-3.is in
+    let hr3 : lane_f64 known.from_array-rv.result 3 ≡ lane_f64 known.args.flat.now (known.args.off3 + known.loop-j.j) =
+        ap (λ xs. get_or xs 3 canonical_nan) known.from_array-rv.ensures.value
+        ∙ elem_lane_f64_rec known.args.flat.now (known.args.off3 + known.loop-j.j) known.element-flat-4.value known.element-flat-4.is in
+    let hp0 : clane_f64 known.mul-prod.result 0 ≡ mul binary64 (lane_f64 known.args.q.now known.loop-j.j) (lane_f64 known.args.flat.now (known.args.off0 + known.loop-j.j)) =
+        simd_mul64 known.splat-qv.result known.from_array-rv.result known.mul-prod.result 0 known.mul-prod.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a (lane_f64 known.from_array-rv.result 0)) hq0
+        ∙ ap (mul binary64 _) hr0 in
+    let hp1 : clane_f64 known.mul-prod.result 1 ≡ mul binary64 (lane_f64 known.args.q.now known.loop-j.j) (lane_f64 known.args.flat.now (known.args.off1 + known.loop-j.j)) =
+        simd_mul64 known.splat-qv.result known.from_array-rv.result known.mul-prod.result 1 known.mul-prod.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a (lane_f64 known.from_array-rv.result 1)) hq1
+        ∙ ap (mul binary64 _) hr1 in
+    let hp2 : clane_f64 known.mul-prod.result 2 ≡ mul binary64 (lane_f64 known.args.q.now known.loop-j.j) (lane_f64 known.args.flat.now (known.args.off2 + known.loop-j.j)) =
+        simd_mul64 known.splat-qv.result known.from_array-rv.result known.mul-prod.result 2 known.mul-prod.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a (lane_f64 known.from_array-rv.result 2)) hq2
+        ∙ ap (mul binary64 _) hr2 in
+    let hp3 : clane_f64 known.mul-prod.result 3 ≡ mul binary64 (lane_f64 known.args.q.now known.loop-j.j) (lane_f64 known.args.flat.now (known.args.off3 + known.loop-j.j)) =
+        simd_mul64 known.splat-qv.result known.from_array-rv.result known.mul-prod.result 3 known.mul-prod.ensures.value omega omega
+        ∙ ap (λ a. mul binary64 a (lane_f64 known.from_array-rv.result 3)) hq3
+        ∙ ap (mul binary64 _) hr3 in
+    ( omega
+    , rw step (known.neumaier_step_f64x4-ns.ensures.value.0 0 omega ∙ neumaier_next_canon _ _ _ _ known.loop-j.invariant.1 hp0)
+    , rw step (known.neumaier_step_f64x4-ns.ensures.value.0 1 omega ∙ neumaier_next_canon _ _ _ _ known.loop-j.invariant.2 hp1)
+    , rw step (known.neumaier_step_f64x4-ns.ensures.value.0 2 omega ∙ neumaier_next_canon _ _ _ _ known.loop-j.invariant.3 hp2)
+    , rw step (known.neumaier_step_f64x4-ns.ensures.value.0 3 omega ∙ neumaier_next_canon _ _ _ _ known.loop-j.invariant.4 hp3)
+    , rw step (known.neumaier_step_f64x4-ns.ensures.value.1 0 omega ∙ neumaier_corr_canon _ _ _ _ _ _ known.loop-j.invariant.1 known.loop-j.invariant.5 hp0)
+    , rw step (known.neumaier_step_f64x4-ns.ensures.value.1 1 omega ∙ neumaier_corr_canon _ _ _ _ _ _ known.loop-j.invariant.2 known.loop-j.invariant.6 hp1)
+    , rw step (known.neumaier_step_f64x4-ns.ensures.value.1 2 omega ∙ neumaier_corr_canon _ _ _ _ _ _ known.loop-j.invariant.3 known.loop-j.invariant.7 hp2)
+    , rw step (known.neumaier_step_f64x4-ns.ensures.value.1 3 omega ∙ neumaier_corr_canon _ _ _ _ _ _ known.loop-j.invariant.4 known.loop-j.invariant.8 hp3)
+    )
+
+pub neumaier_dot4_avx2-returns {𝓁} : neumaier_dot4_avx2-returns-goal {𝓁}
+neumaier_dot4_avx2-returns known =
+    ( grind (simd_add64_cc, lanes, canon)
+    , grind (simd_add64_cc, lanes, canon)
+    , grind (simd_add64_cc, lanes, canon)
+    , grind (simd_add64_cc, lanes, canon)
+    )
+
+pub score_rows_opt-loop-b-preserved {𝓁} : score_rows_opt-loop-b-preserved-goal {𝓁}
+score_rows_opt-loop-b-preserved known =
+    let base = known.r.result in
+    let h0eq : base + 0 ≡ base = omega in
+    ( omega
+    , known.store_f64x4.ensures.len ∙ known.loop-b.invariant.1
+    , λ k hk.
+        split_lt_suc k (base + 3) omega
+          (λ h3.
+            split_lt_suc k (base + 2) omega
+              (λ h2.
+                split_lt_suc k (base + 1) omega
+                  (λ h1.
+                    split_lt_suc k base omega
+                      (λ h0.
+                        ap canonicalize (known.store_f64x4.ensures.before k h0)
+                        ∙ known.loop-b.invariant.2 k omega)
+                      (λ e0.
+                        rw e0 (
+                          ap canonicalize (ap (lane_f64 known.borrow-store_f64x4.new) (sym h0eq) ∙ known.store_f64x4.ensures.inside 0 omega)
+                          ∙ known.neumaier_dot4_avx2-dots.ensures.value.0)))
+                  (λ e1.
+                    rw e1 (ap canonicalize (known.store_f64x4.ensures.inside 1 omega) ∙ known.neumaier_dot4_avx2-dots.ensures.value.1)))
+              (λ e2.
+                rw e2 (ap canonicalize (known.store_f64x4.ensures.inside 2 omega) ∙ known.neumaier_dot4_avx2-dots.ensures.value.2)))
+          (λ e3.
+            rw e3 (ap canonicalize (known.store_f64x4.ensures.inside 3 omega) ∙ known.neumaier_dot4_avx2-dots.ensures.value.3))
+    )
+
+pub score_rows_opt-loop-t-preserved {𝓁} : score_rows_opt-loop-t-preserved-goal {𝓁}
+score_rows_opt-loop-t-preserved known =
+    let hlen : length (set known.loop-t.out known.loop-t.t known.neumaier_dot_base-out.result) ≡ length known.args.out.old =
+        len_set known.loop-t.out known.loop-t.t known.neumaier_dot_base-out.result ∙ known.loop-t.invariant.2 in
+    ( omega
+    , omega
+    , hlen
+    , λ k hk.
+        split_lt_suc k known.loop-t.t omega
+          (λ hlt.
+              ap canonicalize (get_or_set_lt known.loop-t.out known.loop-t.t k known.neumaier_dot_base-out.result canonical_nan hlt)
+              ∙ known.loop-t.invariant.3 k hlt)
+          (λ heq.
+              rw heq (
+                ap canonicalize (get_or_set_eq known.loop-t.out known.loop-t.t known.neumaier_dot_base-out.result canonical_nan omega)
+                ∙ known.neumaier_dot_base-out.ensures.value))
+    )

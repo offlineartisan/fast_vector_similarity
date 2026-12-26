@@ -1,0 +1,41 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.dsp_core.specs.Lanes use clane_f64
+from Rattle.fvs_base.specs use neumaier_corr_rec, neumaier_dot64, neumaier_sum_rec
+from Rattle.fvs_opt.crate.given use neumaier_dot4_avx2-given, score_rows_opt-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub neumaier_dot4_avx2 {𝓁} : neumaier_dot4_avx2-given {𝓁, _}
+neumaier_dot4_avx2 = record {
+  loop-j = λ now.
+    (now.j ≤ now.d)
+    × (clane_f64 now.sum 0 ≡ neumaier_sum_rec now.q.now now.flat.now now.off0 now.j)
+    × (clane_f64 now.sum 1 ≡ neumaier_sum_rec now.q.now now.flat.now now.off1 now.j)
+    × (clane_f64 now.sum 2 ≡ neumaier_sum_rec now.q.now now.flat.now now.off2 now.j)
+    × (clane_f64 now.sum 3 ≡ neumaier_sum_rec now.q.now now.flat.now now.off3 now.j)
+    × (clane_f64 now.corr 0 ≡ neumaier_corr_rec now.q.now now.flat.now now.off0 now.j)
+    × (clane_f64 now.corr 1 ≡ neumaier_corr_rec now.q.now now.flat.now now.off1 now.j)
+    × (clane_f64 now.corr 2 ≡ neumaier_corr_rec now.q.now now.flat.now now.off2 now.j)
+    × (clane_f64 now.corr 3 ≡ neumaier_corr_rec now.q.now now.flat.now now.off3 now.j);
+  loop-j-measure = λ now. now.d - now.j;
+}
+
+abbrev pub score_rows_opt {𝓁} : score_rows_opt-given {𝓁, _}
+score_rows_opt = record {
+  loop-b = λ now.
+    (now.b ≤ now.blocks)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.b * 4 →
+        clane_f64 now.out.old k ≡ neumaier_dot64 now.q.now now.flat.now (k * now.d) now.d);
+  loop-b-measure = λ now. now.blocks - now.b;
+  loop-t = λ now.
+    (now.blocks * 4 ≤ now.t)
+    × (now.t ≤ now.n)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.t →
+        clane_f64 now.out.old k ≡ neumaier_dot64 now.q.now now.flat.now (k * now.d) now.d);
+  loop-t-measure = λ now. now.n - now.t;
+}

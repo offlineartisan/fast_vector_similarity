@@ -1,0 +1,67 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lanes use clane_f64
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.fvs_base.crate.needs use
+    neumaier_dot_base-loop-j-preserved-goal,
+    score_rows_base-loop-r-preserved-goal
+from RattleIeee.Float use Float, canonical_nan, canonicalize
+from native.List use get_or, length, set
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, auto, canon)
+
+len_set : {A : Type 0} (xs : List A) (i : ℕ) (v : A) → length (set xs i v) ≡ length xs
+len_set [] _ _ = refl
+len_set (_ ∷ _) zero _ = refl
+len_set (_ ∷ xs) (suc i) v = ap suc (len_set xs i v)
+
+get_or_set_eq :
+    {A : Type 0} (xs : List A) (i : ℕ) (v d : A) → i < length xs → get_or (set xs i v) i d ≡ v
+get_or_set_eq [] _ _ _ h = absurd omega
+get_or_set_eq (_ ∷ _) zero _ _ _ = refl
+get_or_set_eq (_ ∷ xs) (suc i) v d h = get_or_set_eq xs i v d omega
+
+get_or_set_lt :
+    {A : Type 0} (xs : List A) (i r : ℕ) (v d : A) → r < i → get_or (set xs i v) r d ≡ get_or xs r d
+get_or_set_lt [] _ _ _ _ _ = refl
+get_or_set_lt (_ ∷ _) zero _ _ _ h = absurd omega
+get_or_set_lt (_ ∷ _) (suc _) zero _ _ _ = refl
+get_or_set_lt (_ ∷ xs) (suc i) (suc r) v d h = get_or_set_lt xs i r v d omega
+
+split_lt_suc :
+    {P : Type 0} (r i : ℕ) → r < suc i → (r < i → P) → (r ≡ i → P) → P
+split_lt_suc zero zero _ _ feq = feq refl
+split_lt_suc zero (suc _) _ flt _ = flt omega
+split_lt_suc (suc _) zero h _ _ = absurd omega
+split_lt_suc (suc r) (suc i) h flt feq =
+    split_lt_suc r i omega (λ p. flt omega) (λ eq. feq (ap suc eq))
+
+pub neumaier_dot_base-loop-j-preserved {𝓁} : neumaier_dot_base-loop-j-preserved-goal {𝓁}
+neumaier_dot_base-loop-j-preserved known =
+    let step : known.j.result ≡ suc known.loop-j.j = omega in
+    ( omega
+    , rw step (grind (with_elements, canon))
+    , rw step (grind (with_elements, canon))
+    )
+
+pub score_rows_base-loop-r-preserved {𝓁} : score_rows_base-loop-r-preserved-goal {𝓁}
+score_rows_base-loop-r-preserved known =
+    let hlen : length (set known.loop-r.out known.loop-r.r known.neumaier_dot_base-out.result) ≡ length known.args.out.old =
+        len_set known.loop-r.out known.loop-r.r known.neumaier_dot_base-out.result ∙ known.loop-r.invariant.1 in
+    ( omega
+    , hlen
+    , λ k hk.
+        split_lt_suc k known.loop-r.r omega
+          (λ hlt.
+              ap canonicalize (get_or_set_lt known.loop-r.out known.loop-r.r k known.neumaier_dot_base-out.result canonical_nan hlt)
+              ∙ known.loop-r.invariant.2 k hlt)
+          (λ heq.
+              rw heq (
+                ap canonicalize (get_or_set_eq known.loop-r.out known.loop-r.r known.neumaier_dot_base-out.result canonical_nan omega)
+                ∙ known.neumaier_dot_base-out.ensures.value))
+    )

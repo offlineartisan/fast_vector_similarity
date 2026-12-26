@@ -1,0 +1,83 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified scalar baseline model of fast_vector_similarity's Neumaier compensated
+//! dot product (`src/cosine.rs`: `CompensatedSum::add` + `PreparedCosine::score_prepared`).
+
+use dsp_core::{add64, mul64, sub64};
+
+ghost { from Rattle.dsp_core.specs.Lanes use clane_f64 };
+ghost { from RattleIeee.Float use canonicalize };
+
+/// Single Neumaier compensated-summation step in IEEE-754 binary64.
+#[inline(always)]
+pub fn neumaier_step64(sum: f64, corr: f64, val: f64) -> (f64, f64)
+    ensures {
+        (canonicalize result.0 ≡ specs.neumaier_next64 sum val)
+        × (canonicalize result.1 ≡ specs.neumaier_corr64 sum corr val)
+    }
+{
+    let next = add64(sum, val);
+    let (hi, lo) = if val.abs() <= sum.abs() {
+        (sum, val)
+    } else {
+        (val, sum)
+    };
+    let err = add64(sub64(hi, next), lo);
+    (next, add64(corr, err))
+}
+
+/// Exact sequential Neumaier dot product of `q[0..d]` with row `flat[row_off..row_off+d]`.
+#[inline(always)]
+pub fn neumaier_dot_base(q: &[f64], flat: &[f64], row_off: usize, d: usize) -> f64
+    requires {
+        (d ≤ length q.now)
+        × (row_off + d ≤ length flat.now)
+    }
+    ensures {
+        canonicalize result ≡ specs.neumaier_dot64 q.now flat.now row_off d
+    }
+{
+    let mut sum: f64 = 0.0f64;
+    let mut corr: f64 = 0.0f64;
+    let mut j: usize = 0;
+    while j < d {
+        let prod = mul64(q[j], flat[row_off + j]);
+        let (ns, nc) = neumaier_step64(sum, corr, prod);
+        sum = ns;
+        corr = nc;
+        j += 1;
+    }
+    add64(sum, corr)
+}
+
+/// Scalar row-by-row Neumaier dot products for `n` contiguous rows of length `d`.
+pub fn score_rows_base(out: &mut [f64], q: &[f64], flat: &[f64], d: usize, n: usize)
+    requires {
+        (n ≤ length out.old)
+        × (d ≤ length q.now)
+        × (n * d ≤ length flat.now)
+    }
+    ensures {
+        (length out.new ≡ length out.old)
+        × ((k : ℕ) → k < n →
+            clane_f64 out.new k ≡ specs.neumaier_dot64 q.now flat.now (k * d) d)
+    }
+{
+    let mut r: usize = 0;
+    while r < n {
+        out[r] = neumaier_dot_base(q, flat, r * d, d);
+        r += 1;
+    }
+}
+
+#[test]
+fn test_neumaier_dot_base_cancellation()
+    panics_only_if { ⊤ }
+{
+    let q: [f64; 3] = [1.0e16, 1.0, -1.0e16];
+    let flat: [f64; 3] = [1.0, 1.0, 1.0];
+    let mut out: [f64; 1] = [0.0];
+    score_rows_base(&mut out, &q, &flat, 3, 1);
+    assert!(out[0] == 1.0f64);
+}

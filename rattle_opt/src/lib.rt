@@ -1,0 +1,51 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge for verified fast_vector_similarity Neumaier dot-product kernels.
+
+ghost { from Rattle.dsp_core.specs.Lanes use clane_f64 };
+ghost { from Rattle.fvs_base.specs use neumaier_dot64 };
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fvs_rattle_score_rows_base(
+    out: &mut [f64],
+    q: &[f64],
+    flat: &[f64],
+    d: usize,
+    n: usize,
+)
+    requires {
+        (n ≤ length out.old)
+        × (d ≤ length q.now)
+        × (n * d ≤ length flat.now)
+    }
+    ensures {
+        (length out.new ≡ length out.old)
+        × ((k : ℕ) → k < n →
+            clane_f64 out.new k ≡ neumaier_dot64 q.now flat.now (k * d) d)
+    }
+{
+    fvs_base::score_rows_base(out, q, flat, d, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fvs_rattle_score_rows_opt(
+    out: &mut [f64],
+    q: &[f64],
+    flat: &[f64],
+    d: usize,
+    n: usize,
+)
+    requires {
+        (n ≤ length out.old)
+        × (d ≤ length q.now)
+        × (n * d ≤ length flat.now)
+    }
+    ensures {
+        (length out.new ≡ length out.old)
+        × ((k : ℕ) → k < n →
+            clane_f64 out.new k ≡ neumaier_dot64 q.now flat.now (k * d) d)
+    }
+{
+    fvs_opt::score_rows_opt(out, q, flat, d, n);
+}

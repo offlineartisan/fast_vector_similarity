@@ -1,0 +1,141 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Verified 4-row AVX2 `f64x4` Neumaier compensated dot-product kernel (`fvs_opt`).
+//!
+//! Computes 4 candidate rows simultaneously in `f64x4` SIMD lanes with branchless
+//! `simd_le`/`select` Neumaier compensation, proved 0-ULP bit-exact to `fvs_base`.
+
+use core::simd::prelude::*;
+use dsp_core::store_f64x4;
+use fvs_base::neumaier_dot_base;
+
+ghost { from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64 };
+ghost { from Rattle.fvs_base.specs use neumaier_corr64, neumaier_dot64, neumaier_next64 };
+
+/// Branchless 4-lane AVX2 Neumaier compensated-summation step (`f64x4`),
+/// proved 0-ULP bit-exact lane-by-lane to `fvs_base::neumaier_step64`.
+#[inline(always)]
+pub fn neumaier_step_f64x4(sum: f64x4, corr: f64x4, val: f64x4) -> (f64x4, f64x4)
+    ensures {
+        ((l : ℕ) → l < 4 →
+            clane_f64 result.0 l ≡ neumaier_next64 (lane_f64 sum l) (lane_f64 val l))
+        × ((l : ℕ) → l < 4 →
+            clane_f64 result.1 l ≡ neumaier_corr64 (lane_f64 sum l) (lane_f64 corr l) (lane_f64 val l))
+    }
+{
+    let next = sum + val;
+    let av = val.abs();
+    let as_ = sum.abs();
+    let mask = av.simd_le(as_);
+    let hi = mask.select(sum, val);
+    let lo = mask.select(val, sum);
+    let diff = hi - next;
+    let err = diff + lo;
+    let nc = corr + err;
+    (next, nc)
+}
+
+/// 4-row lockstep AVX2 `f64x4` Neumaier dot product, proved 0-ULP equivalent to 4 scalar calls.
+#[inline(never)]
+pub fn neumaier_dot4_avx2(
+    q: &[f64],
+    flat: &[f64],
+    off0: usize,
+    off1: usize,
+    off2: usize,
+    off3: usize,
+    d: usize,
+) -> f64x4
+    requires {
+        (d ≤ length q.now)
+        × (off0 + d ≤ length flat.now)
+        × (off1 + d ≤ length flat.now)
+        × (off2 + d ≤ length flat.now)
+        × (off3 + d ≤ length flat.now)
+    }
+    ensures {
+        (clane_f64 result 0 ≡ neumaier_dot64 q.now flat.now off0 d)
+        × (clane_f64 result 1 ≡ neumaier_dot64 q.now flat.now off1 d)
+        × (clane_f64 result 2 ≡ neumaier_dot64 q.now flat.now off2 d)
+        × (clane_f64 result 3 ≡ neumaier_dot64 q.now flat.now off3 d)
+    }
+{
+    let mut sum = f64x4::splat(0.0f64);
+    let mut corr = f64x4::splat(0.0f64);
+    let mut j: usize = 0;
+    while j < d {
+        let qv = f64x4::splat(q[j]);
+        let rv = f64x4::from_array([
+            flat[off0 + j],
+            flat[off1 + j],
+            flat[off2 + j],
+            flat[off3 + j],
+        ]);
+        let prod = qv * rv;
+        let (ns, nc) = neumaier_step_f64x4(sum, corr, prod);
+        sum = ns;
+        corr = nc;
+        j += 1;
+    }
+    sum + corr
+}
+
+/// 4-row AVX2 + scalar tail Neumaier batch dot products, proved 0-ULP to `fvs_base::score_rows_base`.
+pub fn score_rows_opt(out: &mut [f64], q: &[f64], flat: &[f64], d: usize, n: usize)
+    requires {
+        (n ≤ length out.old)
+        × (d ≤ length q.now)
+        × (n * d ≤ length flat.now)
+    }
+    ensures {
+        (length out.new ≡ length out.old)
+        × ((k : ℕ) → k < n →
+            clane_f64 out.new k ≡ neumaier_dot64 q.now flat.now (k * d) d)
+    }
+{
+    let blocks = n / 4;
+    let mut b: usize = 0;
+    while b < blocks {
+        let r = b * 4;
+        let dots = neumaier_dot4_avx2(
+            q,
+            flat,
+            r * d,
+            (r + 1) * d,
+            (r + 2) * d,
+            (r + 3) * d,
+            d,
+        );
+        store_f64x4(out, r, dots);
+        b += 1;
+    }
+    let mut t: usize = blocks * 4;
+    while t < n {
+        out[t] = neumaier_dot_base(q, flat, t * d, d);
+        t += 1;
+    }
+}
+
+#[test]
+fn test_score_rows_opt_parity()
+    panics_only_if { ⊤ }
+{
+    let q: [f64; 3] = [1.0e16, 1.0, -1.0e16];
+    let flat: [f64; 15] = [
+        1.0, 1.0, 1.0,
+        -1.0, 2.0, -1.0,
+        0.5, -0.25, 0.5,
+        2.0, 3.0, 2.0,
+        -0.5, 4.0, -0.5,
+    ];
+    let mut ob: [f64; 5] = [0.0; 5];
+    let mut oo: [f64; 5] = [0.0; 5];
+    fvs_base::score_rows_base(&mut ob, &q, &flat, 3, 5);
+    score_rows_opt(&mut oo, &q, &flat, 3, 5);
+    assert!(ob[0].to_bits() == oo[0].to_bits());
+    assert!(ob[1].to_bits() == oo[1].to_bits());
+    assert!(ob[2].to_bits() == oo[2].to_bits());
+    assert!(ob[3].to_bits() == oo[3].to_bits());
+    assert!(ob[4].to_bits() == oo[4].to_bits());
+}
